@@ -27,14 +27,13 @@ import sys
 # ---------------------------------------------------------------------------
 # Version / license constants (same pattern as my-plex).
 # SCRIPT_VERSION names the release these bytes are BASED on; only a release
-# commit sets it.  SCRIPT_COMMIT is the commit this file was released from
-# and SCRIPT_RELEASE what `git describe --tags --long` said then (<nearest
-# tag>-<commits since it>-g<short sha>), both baked in via `--stamp-version`
-# so a deployed copy with no .git answers too.
+# commit sets it (`my-rollout release`, which does not tag).  SCRIPT_COMMIT is
+# the commit the release builds on, baked into the file so a deployed copy
+# with no .git still names it; a release writes it, and so does
+# `--stamp-version`.
 # ---------------------------------------------------------------------------
 SCRIPT_VERSION = "v2.4"
 SCRIPT_COMMIT  = "cbb6db4"
-SCRIPT_RELEASE = "v2.4-13-gcbb6db4"
 SCRIPT_COPYRIGHT = "Copyright (C) 2026 Tormen <tormen@mail.ch>"
 SCRIPT_LICENSE_SHORT = "GPL-2.0-or-later (copyleft)"
 SCRIPT_LICENSE_URL   = "https://www.gnu.org/licenses/gpl-2.0.html"
@@ -51,56 +50,58 @@ def _script_build_id() -> str:
         return "unknown"
 
 
-def _script_describe() -> str:
-    """git's own `describe --tags --long`, else the stamped value.  Git first:
-    in a checkout it is exact at every moment, while the stamp is written
-    BEFORE the release is tagged and so lags one release step.  A deployed
-    copy has no git and falls back to the stamp."""
+def _git(here: str, *args: str) -> str:
+    """git's answer, asked in directory HERE, stripped; '' when git fails or
+    is not installed."""
     try:
-        here = os.path.dirname(os.path.realpath(__file__))
-        r = subprocess.run(["git", "-c", "safe.directory=*", "-C", here,
-                            "describe", "--tags", "--long"],
+        r = subprocess.run(["git", "-c", "safe.directory=*", "-C", here, *args],
                            capture_output=True, text=True, timeout=10)
-        if r.returncode == 0 and r.stdout.strip():
-            desc = r.stdout.strip()
-            # describe answers about WHERE this file sits, not about what it
-            # is: a copy dropped in a foreign repo gets THAT repo's tags
-            # (a deployment tree kept in git, which holds the deployed
-            # copies, is one).  The stamped commit is the proof -- a repo that does
-            # not have it is not this tool's repo.
-            if SCRIPT_COMMIT:
-                own = subprocess.run(
-                    ["git", "-c", "safe.directory=*", "-C", os.path.dirname(os.path.realpath(__file__)),
-                     "cat-file", "-e", f"{SCRIPT_COMMIT}^{{commit}}"],
-                    capture_output=True, text=True, timeout=5)
-                if own.returncode != 0:
-                    return SCRIPT_RELEASE if SCRIPT_COMMIT else ""
-            return desc
-    except Exception:
-        pass
-    # The stamp is a PAIR, written together: without SCRIPT_COMMIT there is
-    # no stamp to fall back to, and a lone SCRIPT_RELEASE would be a release
-    # claim nothing backs -- an unstamped file says so.
-    return SCRIPT_RELEASE if SCRIPT_COMMIT else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def _script_release_commit() -> str:
+    """The RELEASE COMMIT these bytes are counted from -- the last commit that
+    changed the SCRIPT_VERSION line -- or '' where git cannot say it for THIS
+    tool.  Never the nearest tag: releases are not tagged, so a tag names an
+    older release than the number.
+
+    git answers about WHERE the file sits, not about what it is, so it is
+    asked only in a repository the tool OWNS -- its top level is the file's
+    own folder (inside a shared container every sibling's commit would
+    count) -- and that holds the stamped commit (a copy promoted into a
+    foreign repo would read that repo's history)."""
+    self_path = os.path.realpath(__file__)
+    here = os.path.dirname(self_path)
+    top = _git(here, "rev-parse", "--show-toplevel")
+    if not top or os.path.realpath(top) != here:
+        return ""
+    if SCRIPT_COMMIT and not _git(here, "rev-parse", "--verify", "--quiet",
+                                  f"{SCRIPT_COMMIT}^{{commit}}"):
+        return ""
+    return _git(here, "log", "-n", "1", "--format=%h", "-G", "^SCRIPT_VERSION[ :=]",
+                "--", os.path.basename(self_path))
 
 
 def _script_version_string() -> str:
     """What these bytes are: the release they are based on, whether they ARE
-    it, and the id of the bytes themselves.
+    it -- with the commits that reading rests on -- and the id of the bytes.
 
-        v2.4 (v2.4-0-g7dcf1b3: the v2.4 tag, build 1a2b3c4d5e6f)
-        v2.4+6 (v2.4-6-g7dcf1b3: 6 commit(s) past v2.4, unreleased, build ..)
+        v2.4 (2e68d5b: the v2.4 release commit, build 1a2b3c4d5e6f)
+        v2.4+6 (2e68d5b..40d937f: 6 commit(s) past the v2.4 release, unreleased, build ..)
+        v2.4 (commit cbb6db4, build ..)       no git, or not the tool's own repo
     """
     build = _script_build_id()
-    desc = _script_describe()
-    head, _sep, sha = desc.rpartition("-g")
-    tag, _sep2, count = head.rpartition("-")
-    if sha and tag and count.isdigit():
-        n = int(count)
-        if n == 0:
-            return f"{SCRIPT_VERSION} ({desc}: the {tag} tag, build {build})"
-        return (f"{SCRIPT_VERSION}+{n} ({desc}: {n} commit(s) past {tag}, "
-                f"unreleased, build {build})")
+    rel = _script_release_commit()
+    if rel:
+        here = os.path.dirname(os.path.realpath(__file__))
+        n = _git(here, "rev-list", "--count", f"{rel}..HEAD")
+        if n == "0":
+            return f"{SCRIPT_VERSION} ({rel}: the {SCRIPT_VERSION} release commit, build {build})"
+        head = _git(here, "rev-parse", "--short", "HEAD")
+        return (f"{SCRIPT_VERSION}+{n} ({rel}..{head}: {n} commit(s) past the "
+                f"{SCRIPT_VERSION} release, unreleased, build {build})")
     if SCRIPT_COMMIT:
         return f"{SCRIPT_VERSION} (commit {SCRIPT_COMMIT}, build {build})"
     return f"{SCRIPT_VERSION} (build {build}, unstamped)"
@@ -149,15 +150,9 @@ def _stamp_version_and_exit() -> None:
     with open(self_path) as f:
         src = f.read()
     import re as _re
-    # git's own spelling, kept verbatim so it can be pasted back into git
-    new_desc = subprocess.run(["git", "-C", here, "describe", "--tags", "--long"],
-                              capture_output=True, text=True).stdout.strip()
     new_src, n = _re.subn(r'^SCRIPT_COMMIT\s*=\s*"[^"]*"',
                           f'SCRIPT_COMMIT  = "{new_sha}"',
                           src, count=1, flags=_re.MULTILINE)
-    new_src, _nr = _re.subn(r'^SCRIPT_RELEASE\s*=\s*"[^"]*"',
-                            f'SCRIPT_RELEASE = "{new_desc}"',
-                            new_src, count=1, flags=_re.MULTILINE)
     if n == 0:
         print("ERROR: Could not find SCRIPT_COMMIT line to stamp.", file=sys.stderr)
         sys.exit(1)
