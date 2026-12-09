@@ -29,8 +29,7 @@ import sys
 # SCRIPT_VERSION names the release these bytes are BASED on; only a release
 # commit sets it (`my-rollout release`, which does not tag).  SCRIPT_COMMIT is
 # the commit the release builds on, baked into the file so a deployed copy
-# with no .git still names it; a release writes it, and so does
-# `--stamp-version`.
+# with no .git still names it; only a release writes it.
 # ---------------------------------------------------------------------------
 SCRIPT_VERSION = "v2.4"
 SCRIPT_COMMIT  = "cbb6db4"
@@ -127,56 +126,9 @@ def _print_version_and_exit() -> None:
     sys.exit(0)
 
 
-def _stamp_version_and_exit() -> None:
-    """Bake current HEAD short sha into SCRIPT_COMMIT and amend the commit."""
-    here = os.path.dirname(os.path.realpath(__file__))
-    self_path = os.path.realpath(__file__)
-    r = subprocess.run(["git", "-C", here, "rev-parse", "--show-toplevel"],
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        print(f"ERROR: Not in a git repo (script dir: {here})", file=sys.stderr)
-        sys.exit(1)
-    # The repo may be SHARED -- other sessions commit here too -- and an amend
-    # rewrites whatever HEAD happens to be. Stamp only the commit that carries
-    # THIS file: if HEAD does not touch it, HEAD is somebody else's work.
-    touched = subprocess.run(["git", "-C", here, "show", "--name-only", "--format=", "HEAD",
-                              "--", os.path.basename(self_path)],
-                             capture_output=True, text=True).stdout.strip()
-    if not touched:
-        print("ERROR: --stamp-version: HEAD does not touch this file -- it is not this file's commit (commit it first; in a shared repo the amend would rewrite someone else's).", file=sys.stderr)
-        sys.exit(1)
-    new_sha = subprocess.run(["git", "-C", here, "rev-parse", "--short", "HEAD"],
-                             capture_output=True, text=True).stdout.strip()
-    with open(self_path) as f:
-        src = f.read()
-    import re as _re
-    new_src, n = _re.subn(r'^SCRIPT_COMMIT\s*=\s*"[^"]*"',
-                          f'SCRIPT_COMMIT  = "{new_sha}"',
-                          src, count=1, flags=_re.MULTILINE)
-    if n == 0:
-        print("ERROR: Could not find SCRIPT_COMMIT line to stamp.", file=sys.stderr)
-        sys.exit(1)
-    if new_src == src:
-        print(f"SCRIPT_COMMIT already matches HEAD ({new_sha}); nothing to do.")
-        sys.exit(0)
-    with open(self_path, "w") as f:
-        f.write(new_src)
-    subprocess.run(["git", "-C", here, "add", self_path], check=True)
-    subprocess.run(["git", "-C", here, "commit", "--amend", "--no-edit", "--no-verify"],
-                   check=True)
-    final_sha = subprocess.run(["git", "-C", here, "rev-parse", "--short", "HEAD"],
-                               capture_output=True, text=True).stdout.strip()
-    print(f"Stamped SCRIPT_COMMIT='{new_sha}'; HEAD is now '{final_sha}'.")
-    print("Note: amend rewrote HEAD's sha, so SCRIPT_COMMIT lags HEAD by 1.")
-    sys.exit(0)
-
-
-# Handle --version / --stamp-version before venv bootstrap so they work
-# without Pillow installed.
+# Handle --version before venv bootstrap so it works without Pillow installed.
 if any(a in ("--version", "-version", "-V") for a in sys.argv[1:]):
     _print_version_and_exit()
-if "--stamp-version" in sys.argv[1:]:
-    _stamp_version_and_exit()
 
 
 VENV_DIR = os.path.expanduser("~/.python.venv/my-uhs")
