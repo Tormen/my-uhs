@@ -559,6 +559,7 @@ class Asker:
             except (EOFError, KeyboardInterrupt):
                 print()
                 raise
+            assert key is not None    # only a read with a time limit gives None
             if key == "w" and prompt.written is not None:
                 self._keep(about, prompt.written.text, prompt.written.images)
                 continue
