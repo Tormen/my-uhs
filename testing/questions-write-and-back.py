@@ -204,15 +204,15 @@ def use_hints(home: Path) -> None:
 def pull(home: Path) -> None:
     files = home / "catalog" / "files"
     t = Terminal(home, "pull", "quest")
-    check(t.until(r"\[1-2\] pull.*: "), "pull: two matches are asked about")
+    check(t.until(r"\[1 2\] pull.*: "), "pull: two matches are asked about")
     t.type("w")
     time.sleep(0.5)
     t.type("which quest" + CTRL_S)
-    check(t.until(r"\[1-2\] pull.*: ") and "which quest" in notes(home), "pull: w writes and asks again")
+    check(t.until(r"\[1 2\] pull.*: ") and "which quest" in notes(home), "pull: w writes and asks again")
     t.type("b")
     check(t.end() == 0 and not list(files.glob("*.uhs")), "pull: b pulls nothing, rc 0")
     t = Terminal(home, "pull", "quest")
-    t.until(r"\[1-2\] pull.*: ")
+    t.until(r"\[1 2\] pull.*: ")
     t.type("2")
     rc = t.end()
     got = sorted(p.name for p in files.glob("*.uhs"))
