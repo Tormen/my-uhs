@@ -14,22 +14,26 @@ files (late 1980s) through 91a/96a releases up to the early 2010s.
 ## Why this exists
 
 The official UHS readers are Windows-only shareware. The Java OpenUHS reader
-runs on macOS but pulls in a JVM and emits plain text. `my-uhs` is a single
-Python file that runs natively in any modern macOS terminal, prints colorized
+runs on macOS but pulls in a JVM and emits plain text. `my-uhs` is one
+Python program that runs natively in any modern macOS terminal, prints colorized
 output that's actually readable, and adds a local catalog so you can pull
 hints once and re-read them offline.
 
 ## Install
 
-Drop the `my-uhs` script anywhere on your `$PATH` and `chmod +x` it:
+Put `my-uhs.py` on your `$PATH` as `my-uhs`, and `my_term.py`, the module that
+asks its questions, beside it or in `../lib/my-uhs/`:
 
 ```sh
-install -m 0755 my-uhs /usr/local/bin/my-uhs
+install -m 0755 my-uhs.py /usr/local/bin/my-uhs
+install -d /usr/local/lib/my-uhs
+install -m 0644 my_term.py /usr/local/lib/my-uhs/my_term.py
 my-uhs --create-config ~/.my-uhs.conf   # write the default config to that path
 # (bare `--create-config` prints to stdout — pipe or redirect as you like)
 ```
 
-Requirements: Python 3.7+. macOS ships 3.9 in Sonoma and later.
+Requirements: Python 3.9+. macOS ships 3.9 in Sonoma and later. Without
+`my_term.py` only `use` and a `pull` with several matches stop, saying so.
 
 ## Quick start
 
@@ -37,7 +41,7 @@ Requirements: Python 3.7+. macOS ships 3.9 in Sonoma and later.
 my-uhs --create-config ~/.my-uhs.conf   # write defaults to that path
 my-uhs catalog --search <term>    # browse the remote catalog
 my-uhs pull <name>                # substring is enough — exact name not required
-my-uhs pull "<two words>"         # multiple matches → interactive prompt
+my-uhs pull "<two words>"         # multiple matches → asks which one
 my-uhs pull all --yes             # download everything (warning: hundreds of MB)
 my-uhs list                       # show what's in the local catalog
 my-uhs list --search <term>       # filter the local catalog
@@ -62,6 +66,17 @@ my-uhs push /tmp/myhints.uhs      # register a local file in the catalog
 | `compose NAME [--force]` | Convert a notes markdown file into a real binary `.uhs` and register it in the local catalog, readable by `my-uhs read` like any other entry. `--force` overwrites an existing entry. |
 | `export NAME` | Inverse of `compose`: dump an existing `.uhs` from the catalog back to markdown under `notes/<NAME>.md` (round-trip authoring). Image and sound binaries are written as sidecar files. |
 | `use NAME` | Interactive hint reveal. Walk chapters → questions → hints one keypress at a time. Quit with `q`; resume picks up at the same question and the same hint number you left off on. |
+
+Every question shows its keys. At each one, `use`'s and `pull`'s alike:
+
+| Key | Effect |
+| --- | --- |
+| `w` | Write a note; it is kept in `notes/,notes-written-with-w.md` of the catalog with the time and where you were, and the question is asked again. |
+| `b` / Esc | Back: up one level, a first digit taken back, or `pull` left without downloading. |
+| `1`-`9` | Open that line; past 9 lines a second digit is asked where one may follow (Return: none). |
+| Ctrl-C | Stop; `use` keeps your place. |
+
+From a pipe, `use` reads one key per line (`w <text>` for a note).
 
 ## Global flags
 
@@ -197,6 +212,8 @@ dropped with a `?` placeholder.
 │   ├── <name>.uhs
 │   └── …
 └── notes/
+    ├── ,notes-written-with-w.md       # what you wrote with `w`
+    ├── ,notes-written-with-w.images/  # the images pasted into it
     ├── <name>.md        # source markdown for `compose`
     └── …
 ```

@@ -52,6 +52,17 @@ Each file exercises a different combination of node types (subjects, hints,
 nesthints, comments, credits, text-hunks, image/audio placeholders) and
 encryption variants (string, nest-keyed, text-hunk-keyed).
 
+## The questions `my-uhs` asks
+
+```sh
+python3 questions-write-and-back.py              # needs no sample file and no network
+python3 questions-write-and-back.py <my-uhs.py>  # another copy of the tool
+```
+
+At each question `w` writes a note and asks again, and `b` goes back: from a
+pipe and at a pseudo-terminal. Where none can be opened (a sandbox), its last
+line names the parts it skipped.
+
 ## Expected results
 
 All 12 should diff to zero lines except `apollo-justice.uhs`, which has a

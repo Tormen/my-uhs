@@ -207,6 +207,7 @@ import time
 import urllib.request
 import urllib.error
 import zipfile
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
@@ -506,6 +507,96 @@ class Paint:
         self.on = enabled
     def __call__(self, text: str, color: str) -> str:
         return f"{color}{text}{C.RESET}" if self.on else text
+
+
+# ---------------------------------------------------------------------------
+# Questions -- every one is a key prompt of my-term's my_term.py, a part of
+# this tool: beside this file (a checkout) or in ../lib/my-uhs (installed).
+# ---------------------------------------------------------------------------
+
+def find_my_term() -> None:
+    """Make my_term importable, or end with one line saying where it belongs."""
+    here = Path(__file__).resolve().parent
+    places = (here, here.parent / "lib" / "my-uhs")
+    for place in places:
+        if (place / "my_term.py").is_file():
+            if str(place) not in sys.path:
+                sys.path.append(str(place))
+            return
+    sys.exit("my-uhs: my_term.py is missing: it belongs in "
+             + " or ".join(str(p) for p in places))
+
+
+class Asker:
+    """Asks the person for a key. At every question w writes a note, kept in
+    the catalog with the place it was written at, and b (or Esc) goes back.
+
+    Ctrl-C raises KeyboardInterrupt, Ctrl-D and the end of the input
+    EOFError. Input that is no terminal gives one key per line."""
+
+    def __init__(self, catalog_dir: str, paint: Paint) -> None:
+        find_my_term()
+        notes = Path(catalog_dir) / "notes"
+        self.notes_file = notes / ",notes-written-with-w.md"
+        self.images_dir = notes / ",notes-written-with-w.images"
+        self.style = C.HINT[2:-1] if paint.on else ""    # the numbers of its colour code
+
+    def key(self, keys: Mapping[str, str], about: str) -> str:
+        """The key pressed: one of KEYS (key -> what it does, "" the Return
+        key), or "b". ABOUT is the place a note names."""
+        import my_term as term
+        labels = {k or term.KEY_RETURN: does for k, does in keys.items()}
+        labels["b"] = "back"
+        last = [k for k in ("w", "b", "c", "q") if k in labels or k == "w"]
+        prompt = term.Prompt(
+            [*(k for k in labels if k not in last), *last], labels,
+            mark={"w": "a note"}, quiet=(term.KEY_ESC,), style=self.style,
+            submenu=True, lead="  ",
+            write=term.Write(f"a note -- {about}", str(self.images_dir)))
+        while True:
+            try:
+                key = prompt.read()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                raise
+            if key == "w" and prompt.written is not None:
+                self._keep(about, prompt.written.text, prompt.written.images)
+                continue
+            print("" if key in (term.KEY_RETURN, term.KEY_ESC) else key)
+            return {term.KEY_RETURN: "", term.KEY_ESC: "b"}.get(key, key)
+
+    def number_or_key(self, most: int, does: str, keys: Mapping[str, str],
+                      about: str) -> str:
+        """key(), and the numbers 1 to MOST, which DOES says the use of. A
+        number that may go on (1 of 12) asks for its next digit."""
+        while True:
+            got = self.key({**{str(d): does for d in range(1, min(most, 9) + 1)},
+                            **keys}, about)
+            while got.isdigit() and int(got) * 10 <= most:
+                more = self.key(
+                    {**{str(d): "next digit" for d in range(10)
+                        if int(got) * 10 + d <= most},
+                     "": f"{does} {got}"}, about)
+                if more == "":
+                    return got
+                got = "" if more == "b" else got + more
+            if got:
+                return got
+
+    def _keep(self, about: str, text: str, images: Sequence[str]) -> None:
+        """Append a note to the notes file; one that cannot be kept is shown,
+        so its words are not lost."""
+        note = (f"## {time.strftime('%Y-%m-%d %H:%M')} -- {about}\n\n{text}\n"
+                + "".join(f"[image {n}]: {path}\n"
+                          for n, path in enumerate(images, 1)) + "\n")
+        try:
+            self.notes_file.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.notes_file, "a", encoding="utf-8") as f:
+                f.write(note)
+        except OSError as e:
+            print(f"my-uhs: note not kept: {e}\n{note}", file=sys.stderr)
+            return
+        print(f"  noted in {self.notes_file}")
 
 
 # ---------------------------------------------------------------------------
@@ -2842,21 +2933,22 @@ class UHSInteractive:
         "Version", "VersionData", "Blank",
     }
 
-    def __init__(self, root: "UHSNode", paint: "Paint",
+    def __init__(self, root: "UHSNode", paint: "Paint", asker: Asker,
                  state_path: Optional[str] = None,
                  state_key: Optional[str] = None,
                  source_path: Optional[str] = None):
         self.root = root
         self.paint = paint
+        self.asker = asker
         self.stack: List["UHSNode"] = [root]
         self.id_map: Dict[int, "UHSNode"] = {}
         self._index_ids(root)
         self.state_path = state_path
         self.state_key = state_key
         self.source_path = source_path
-        # Hint-reveal counter that survives a quit. Set just before
-        # _show_hints returns False so save_state can persist it; consumed
-        # (and zeroed) the next time _show_hints opens the same Question.
+        # Hint-reveal counter that survives a quit. Set before each question
+        # of _show_hints, so save_state persists it however the run ends;
+        # consumed the next time _show_hints opens the same Question.
         self._last_hint_revealed: int = 0
         self._resume_revealed: int = 0
         self._resumed = self._restore_state()
@@ -3311,81 +3403,16 @@ class UHSInteractive:
             return self.id_map[node.link_target]
         return node
 
-    def _ask(self, prompt: str, max_choice: int = 0) -> Optional[str]:
-        # On a tty, react instantly to single-key commands (no Enter needed).
-        # Letters/punct return on the first keypress. Digits behave by
-        # context: if max_choice >= 10 a multi-digit number is possible, so
-        # digits accumulate until Enter or a non-digit; otherwise a single
-        # digit returns immediately like a letter. Non-tty stdin (pipes,
-        # tests) falls back to plain line-mode input() to keep regression
-        # scripts working.
-        if not sys.stdin.isatty():
-            try:
-                return input(prompt).strip().lower()
-            except (EOFError, KeyboardInterrupt):
-                print()
-                return None
-        try:
-            import termios, tty
-        except ImportError:
-            try:
-                return input(prompt).strip().lower()
-            except (EOFError, KeyboardInterrupt):
-                print()
-                return None
-        sys.stdout.write(prompt)
-        sys.stdout.flush()
-        fd = sys.stdin.fileno()
-        old = termios.tcgetattr(fd)
-        buf = ""
-        try:
-            tty.setcbreak(fd)
-            while True:
-                ch = sys.stdin.read(1)
-                if not ch:                          # EOF
-                    print()
-                    return None
-                code = ord(ch)
-                if code in (3, 4):                  # Ctrl-C / Ctrl-D
-                    print()
-                    return None
-                if ch == "\x1b":                    # Esc
-                    print()
-                    return None
-                if ch in ("\r", "\n"):
-                    sys.stdout.write("\n"); sys.stdout.flush()
-                    return buf.strip().lower()
-                if ch in ("\x7f", "\b"):            # Backspace
-                    if buf:
-                        buf = buf[:-1]
-                        sys.stdout.write("\b \b"); sys.stdout.flush()
-                    continue
-                if ch.isdigit():
-                    buf += ch
-                    sys.stdout.write(ch); sys.stdout.flush()
-                    # If only single-digit picks are possible, return now.
-                    if max_choice < 10:
-                        sys.stdout.write("\n"); sys.stdout.flush()
-                        return buf.strip().lower()
-                    # Multi-digit possible: also auto-commit once buf can no
-                    # longer grow into a valid in-range number (e.g. typing
-                    # "3" when max_choice=25 still needs Enter, but "26"
-                    # commits since "26x" can never be ≤25).
-                    try:
-                        if int(buf) * 10 > max_choice:
-                            sys.stdout.write("\n"); sys.stdout.flush()
-                            return buf.strip().lower()
-                    except ValueError:
-                        pass
-                    continue
-                if buf:                             # non-digit ends a number
-                    sys.stdout.write("\n"); sys.stdout.flush()
-                    return buf.strip().lower()
-                # Single-char hot-key: echo and return immediately.
-                sys.stdout.write(ch + "\n"); sys.stdout.flush()
-                return ch.strip().lower()
-        finally:
-            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    def _about(self) -> str:
+        """The place a note names: the file, and where in it."""
+        name = Path(self.source_path).name + ": " if self.source_path else ""
+        return name + self._breadcrumb()
+
+    def _back(self) -> None:
+        if len(self.stack) > 1:
+            self.stack.pop()
+        else:
+            print(self.paint("  already at the top", C.WARN))
 
     # --- menu (Root / Subject / Question with nav children) ---
 
@@ -3411,44 +3438,26 @@ class UHSInteractive:
                 if c.is_link:
                     tail = self.paint(f"  → link {c.link_target}", C.META)
                 print(f"  {i:>3}. {marker} {self.paint(label, color)}{tail}")
-        # `p=preview` only meaningful when this node IS or CONTAINS a
-        # binary node we can preview/play. Show conditionally.
-        is_binary_node = node.type in ("HotSpot", "Sound")
-        prompt_extra = "  p=preview" if is_binary_node else ""
-        ans = self._ask(self.paint(
-            f"  [number]=open  e=edit{prompt_extra}  "
-            f"b=back  c=chapters  q=quit > ",
-            C.HINT), max_choice=len(kids))
-        if ans is None or ans in ("q", "quit", "exit"):
+        keys = {"e": "edit"}
+        if node.type in ("HotSpot", "Sound"):
+            keys["p"] = "preview"
+        keys.update(c="chapters", q="quit")
+        ans = self.asker.number_or_key(len(kids), "open", keys, self._about())
+        if ans == "q":
             return False
-        if ans in ("c", "chapters", "home", "/"):
+        if ans == "c":
             self.stack = [self.root]
-            return True
-        if ans in ("b", "back", "u", "up", ".."):
-            if len(self.stack) > 1:
-                self.stack.pop()
-            else:
-                print(self.paint("  already at the top", C.WARN))
-            return True
-        if ans in ("e", "edit"):
+        elif ans == "b":
+            self._back()
+        elif ans == "e":
             self._edit_current()
-            return True
-        if ans in ("p", "preview", "play") and is_binary_node:
+        elif ans == "p":
             if node.type == "HotSpot":
                 self._preview_image(node)
             else:
                 self._play_sound(node)
-            return True
-        if ans == "":
-            return True
-        if ans.isdigit():
-            i = int(ans) - 1
-            if 0 <= i < len(kids):
-                self.stack.append(self._follow_link_if_any(kids[i]))
-            else:
-                print(self.paint(f"  out of range: {ans}", C.WARN))
-            return True
-        print(self.paint(f"  unknown command: {ans}", C.WARN))
+        else:
+            self.stack.append(self._follow_link_if_any(kids[int(ans) - 1]))
         return True
 
     # --- hint reveal (Question with Hint leaves) ---
@@ -3461,9 +3470,7 @@ class UHSInteractive:
         print(self.paint("? " + self._label(q), C.QUESTION))
         if not hints and not nested:
             print(self.paint("  (no hints here)", C.WARN))
-            ans = self._ask(self.paint(
-                "  b=back  c=chapters  q=quit > ", C.HINT))
-            return self._handle_nav_only(ans)
+            return self._ask_where_next()
 
         total = len(hints)
         # Replay any hints the user had already uncovered before quitting,
@@ -3475,75 +3482,60 @@ class UHSInteractive:
                              note=" (resumed)" if i == revealed - 1 else "")
         while revealed < total:
             remaining = total - revealed
-            prompt = self.paint(
-                f"  [enter]=reveal hint {revealed+1}/{total}  "
-                f"a=all ({remaining})  l=last only  e=edit  "
-                f"b=back  c=chapters  q=quit > ", C.HINT)
-            ans = self._ask(prompt)
-            if ans is None or ans in ("q", "quit", "exit"):
-                self._last_hint_revealed = revealed
+            self._last_hint_revealed = revealed
+            ans = self.asker.key(
+                {"": f"reveal hint {revealed+1}/{total}",
+                 "a": f"all ({remaining})", "l": "last only", "e": "edit",
+                 "c": "chapters", "q": "quit"},
+                f"{self._about()} ({revealed}/{total} hints revealed)")
+            if ans == "q":
                 return False
-            if ans in ("c", "chapters", "home", "/"):
+            if ans == "c":
                 self.stack = [self.root]
                 return True
-            if ans in ("b", "back", "u", "up", ".."):
-                if len(self.stack) > 1:
-                    self.stack.pop()
+            if ans == "b":
+                self._back()
                 return True
-            if ans in ("e", "edit"):
+            if ans == "e":
                 self._edit_current()
                 # Reload hint list since the node may have changed.
                 hints = self._hints(q)
                 total = len(hints)
                 revealed = min(revealed, total)
-                continue
-            if ans == "":
+            elif ans == "":
                 self._print_hint(revealed + 1, hints[revealed])
                 revealed += 1
-                continue
-            if ans in ("a", "all"):
+            elif ans == "a":
                 while revealed < total:
                     self._print_hint(revealed + 1, hints[revealed])
                     revealed += 1
-                break
-            if ans in ("l", "last"):
+            else:
                 self._print_hint(total, hints[-1],
                                  note=" (jumped to last)")
                 revealed = total
-                break
-            print(self.paint(f"  unknown command: {ans}", C.WARN))
+        self._last_hint_revealed = 0        # all seen: the next run starts anew
 
         # Hints exhausted (or none). Offer nested questions if any, else nav.
         if nested:
             return self._show_menu(q)
         print(self.paint(f"— end of hints ({total}/{total}) —", C.META))
-        ans = self._ask(self.paint(
-            "  b=back  c=chapters  q=quit > ", C.HINT))
-        return self._handle_nav_only(ans)
+        return self._ask_where_next()
 
     def _print_hint(self, n: int, hint: "UHSNode", note: str = "") -> None:
         body = hint.content if hint.kind == "string" else f"^{hint.kind.upper()}^"
         print(f"  {n}. {self.paint(body, C.HINT)}"
               f"{self.paint(note, C.META) if note else ''}")
 
-    def _handle_nav_only(self, ans: Optional[str]) -> bool:
-        # Loop on unknown commands so the caller (e.g. end-of-hints) doesn't
-        # bounce back to the main loop and restart the hint sequence from
-        # zero — that was the visible bug when an unrecognised key like a
-        # stray digit was pressed at the post-hint prompt.
-        while True:
-            if ans is None or ans in ("q", "quit", "exit"):
-                return False
-            if ans in ("c", "chapters", "home", "/"):
-                self.stack = [self.root]
-                return True
-            if ans in ("b", "back", "u", "up", "..", ""):
-                if len(self.stack) > 1:
-                    self.stack.pop()
-                return True
-            print(self.paint(f"  unknown command: {ans}", C.WARN))
-            ans = self._ask(self.paint(
-                "  b=back  c=chapters  q=quit > ", C.HINT))
+    def _ask_where_next(self) -> bool:
+        """The question where nothing is left to open or reveal: Return goes
+        back as b does. False: quit."""
+        ans = self.asker.key({"": "back", "c": "chapters", "q": "quit"},
+                             self._about())
+        if ans == "c":
+            self.stack = [self.root]
+        elif ans != "q":
+            self._back()
+        return ans != "q"
 
     # --- main loop ---
 
@@ -3567,6 +3559,8 @@ class UHSInteractive:
                     ok = self._show_menu(cur)
                 if not ok:
                     break
+        except EOFError:                    # Ctrl-D, the end of a pipe: quit
+            pass
         finally:
             self.save_state()
             self._cleanup_tmp_dir()
@@ -3587,7 +3581,7 @@ def cmd_use(args, cfg, log, paint):
     root, _ = parse_uhs(path, log)
     state_path = str(Path(cfg["catalog_dir"]) / "use-state.json")
     state_key = os.path.realpath(path)
-    UHSInteractive(root, paint,
+    UHSInteractive(root, paint, Asker(cfg["catalog_dir"], paint),
                    state_path=state_path,
                    state_key=state_key,
                    source_path=path).run()
@@ -3705,20 +3699,15 @@ def cmd_pull(args, cfg, log, paint):
                           file=sys.stderr)
                     return 1
                 try:
-                    pick = input("Pick number (or 'a' for all, "
-                                 "Enter to cancel): ").strip().lower()
+                    pick = Asker(cfg["catalog_dir"], paint).number_or_key(
+                        len(matches), "pull", {"a": "all"},
+                        f"pull {args.name}")
                 except EOFError:
                     return 1
-                if not pick:
+                if pick == "b":
                     return 0
-                if pick == "a":
-                    targets = matches
-                else:
-                    try:
-                        targets = [matches[int(pick) - 1]]
-                    except (ValueError, IndexError):
-                        print("my-uhs: invalid selection", file=sys.stderr)
-                        return 1
+                targets = (matches if pick == "a"
+                           else [matches[int(pick) - 1]])
 
     ok = skipped = failed = 0
     try:
