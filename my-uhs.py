@@ -529,13 +529,16 @@ def find_my_term() -> None:
 
 class Asker:
     """Asks the person for a key. At every question w writes a note, kept in
-    the catalog with the place it was written at, and b (or Esc) goes back.
+    the catalog with the place it was written at, and Esc goes back.
 
     Ctrl-C raises KeyboardInterrupt, Ctrl-D and the end of the input
     EOFError. Input that is no terminal gives one key per line."""
 
     def __init__(self, catalog_dir: str, paint: Paint) -> None:
         find_my_term()
+        import my_term as term
+
+        self.back_key: str = term.KEY_ESC
         notes = Path(catalog_dir) / "notes"
         self.notes_file = notes / ",notes-written-with-w.md"
         self.images_dir = notes / ",notes-written-with-w.images"
@@ -543,14 +546,13 @@ class Asker:
 
     def key(self, keys: Mapping[str, str], about: str) -> str:
         """The key pressed: one of KEYS (key -> what it does, "" the Return
-        key), or "b". ABOUT is the place a note names."""
+        key), or Esc. ABOUT is the place a note names."""
         import my_term as term
         labels = {k or term.KEY_RETURN: does for k, does in keys.items()}
-        labels["b"] = "back"
-        last = [k for k in ("w", "b", "c", "q") if k in labels or k == "w"]
+        last = ["w", self.back_key, *(k for k in ("c", "q") if k in labels)]
         prompt = term.Prompt(
             [*(k for k in labels if k not in last), *last], labels,
-            mark={"w": "a note"}, quiet=(term.KEY_ESC,), style=self.style,
+            mark={"w": "a note"}, style=self.style,
             submenu=True, lead="  ",
             write=term.Write(f"a note -- {about}", str(self.images_dir)))
         while True:
@@ -564,7 +566,7 @@ class Asker:
                 self._keep(about, prompt.written.text, prompt.written.images)
                 continue
             print("" if key in (term.KEY_RETURN, term.KEY_ESC) else key)
-            return {term.KEY_RETURN: "", term.KEY_ESC: "b"}.get(key, key)
+            return "" if key == term.KEY_RETURN else key
 
     def number_or_key(self, most: int, does: str, keys: Mapping[str, str],
                       about: str) -> str:
@@ -580,7 +582,7 @@ class Asker:
                      "": f"{does} {got}"}, about)
                 if more == "":
                     return got
-                got = "" if more == "b" else got + more
+                got = "" if more == self.back_key else got + more
             if got:
                 return got
 
@@ -3448,7 +3450,7 @@ class UHSInteractive:
             return False
         if ans == "c":
             self.stack = [self.root]
-        elif ans == "b":
+        elif ans == self.asker.back_key:
             self._back()
         elif ans == "e":
             self._edit_current()
@@ -3494,7 +3496,7 @@ class UHSInteractive:
             if ans == "c":
                 self.stack = [self.root]
                 return True
-            if ans == "b":
+            if ans == self.asker.back_key:
                 self._back()
                 return True
             if ans == "e":
@@ -3529,7 +3531,7 @@ class UHSInteractive:
 
     def _ask_where_next(self) -> bool:
         """The question where nothing is left to open or reveal: Return goes
-        back as b does. False: quit."""
+        back as Esc does. False: quit."""
         ans = self.asker.key({"": "back", "c": "chapters", "q": "quit"},
                              self._about())
         if ans == "c":
@@ -3700,12 +3702,13 @@ def cmd_pull(args, cfg, log, paint):
                           file=sys.stderr)
                     return 1
                 try:
-                    pick = Asker(cfg["catalog_dir"], paint).number_or_key(
+                    asker = Asker(cfg["catalog_dir"], paint)
+                    pick = asker.number_or_key(
                         len(matches), "pull", {"a": "all"},
                         f"pull {args.name}")
                 except EOFError:
                     return 1
-                if pick == "b":
+                if pick == asker.back_key:
                     return 0
                 targets = (matches if pick == "a"
                            else [matches[int(pick) - 1]])

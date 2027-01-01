@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every question my-uhs asks takes w (write a note) and b (back).
+"""Every question my-uhs asks takes w (write a note) and Esc (back).
 
 The real case: `my-uhs use GAME` at a terminal, its menu question. w was "unknown command: w"; it opens the
 editor, the note is kept, and the question is asked again. Checked from a pipe, a key per line, and at a
@@ -147,22 +147,22 @@ def use_menu(home: Path) -> None:
     check(t.until(r"\[q\]uit: "), "use, the menu: w writes, then the question is asked again")
     check("the lamp is missing" in notes(home), "use, the menu: the note is kept")
     check("game.uhs" in notes(home) and "Test Game" in notes(home), "the note says where it was written")
+    t.type(ESC)
+    check(t.until("already at the top.*" + MENU), "use, the menu at the top: Esc says so and asks again")
     t.type("b")
-    check(t.until("already at the top.*" + MENU), "use, the menu at the top: b says so and asks again")
-    t.type("z")
-    check(t.until(r"'z' is no key here.*\[q\]uit: "), "a key not offered is told")
+    check(t.until(r"'b' is no key here.*\[q\]uit: "), "use, the menu: b is refused")
     t.type("12")
     check(t.until(r"Test Game › Chapter 12\b.*\[q\]uit: "), "two digits open chapter 12")
-    t.type("b")
-    check(t.until(MENU), "b goes back to the chapters")
+    t.type(ESC)
+    check(t.until(MENU), "Esc goes back to the chapters")
     t.type("1")
     check(t.until(r"open 1\b.*: "), "a 1 that may become 10, 11 or 12 asks for the next digit")
-    t.type("b")
-    check(t.until(r"\[q\]uit: "), "b there takes the 1 back")
+    t.type(ESC)
+    check(t.until(r"\[q\]uit: "), "Esc there takes the 1 back")
     t.type("1\r")
     check(t.until(r"Test Game › Chapter 1\r?\n.*\[q\]uit: "), "1 and Return open chapter 1")
     t.type(ESC)
-    check(t.until(MENU), "Esc goes back as b does")
+    check(t.until(MENU), "Esc returns from chapter 1 to the chapters")
     t.type("q")
     check(t.until(r"bye\.") and t.end() == 0, "q quits, rc 0")
 
@@ -178,8 +178,8 @@ def use_hints(home: Path) -> None:
     time.sleep(0.5)
     t.type("hint one is wrong" + CTRL_S)
     check(t.until(HINTS.format(1)) and "hint one is wrong" in notes(home), "the hints: w writes and asks again")
-    t.type("b")
-    check(t.until(r"Test Game › Chapter 2\r?\n.*\[q\]uit: "), "the hints: b goes back")
+    t.type(ESC)
+    check(t.until(r"Test Game › Chapter 2\r?\n.*\[q\]uit: "), "the hints: Esc goes back")
     t.type("1")
     t.until(HINTS.format(1))
     t.type("\r")
@@ -195,8 +195,8 @@ def use_hints(home: Path) -> None:
     time.sleep(0.5)
     t.type("solved" + CTRL_S)
     check(t.until(r"\[q\]uit: ") and "solved" in notes(home), "the end of the hints: w writes and asks again")
-    t.type("b")
-    check(t.until(r"Test Game › Chapter 2\r?\n.*\[q\]uit: "), "the end of the hints: b goes back")
+    t.type(ESC)
+    check(t.until(r"Test Game › Chapter 2\r?\n.*\[q\]uit: "), "the end of the hints: Esc goes back")
     t.type(CTRL_D)
     check(t.until(r"bye\.") and t.end() == 0, "Ctrl-D quits, rc 0")
 
@@ -204,13 +204,13 @@ def use_hints(home: Path) -> None:
 def pull(home: Path) -> None:
     files = home / "catalog" / "files"
     t = Terminal(home, "pull", "quest")
-    check(t.until(r"\[1 2\] pull.*: "), "pull: two matches are asked about")
+    check(t.until(r"\[1 2\] pull.*\[⎋\] back: "), "pull: two matches are offered with [⎋] back")
     t.type("w")
     time.sleep(0.5)
     t.type("which quest" + CTRL_S)
     check(t.until(r"\[1 2\] pull.*: ") and "which quest" in notes(home), "pull: w writes and asks again")
-    t.type("b")
-    check(t.end() == 0 and not list(files.glob("*.uhs")), "pull: b pulls nothing, rc 0")
+    t.type(ESC)
+    check(t.end() == 0 and not list(files.glob("*.uhs")), "pull: Esc pulls nothing, rc 0")
     t = Terminal(home, "pull", "quest")
     t.until(r"\[1 2\] pull.*: ")
     t.type("2")
@@ -235,20 +235,22 @@ def pipe(home: Path) -> None:
         done = run(TOOL, home, typed, "use", game)
         return done.returncode, done.stdout
 
-    rc, said = use("w lamp missing\nb\nq\n")
+    rc, said = use(f"w lamp missing\n{ESC}\nq\n")
+    check("[⎋] back" in said and "[b]ack" not in said,
+          "pipe, the menu: navigation is drawn as [⎋] back")
     asked = len(re.findall(r"\[q\]uit: ", said))
     check(rc == 0 and asked == 3 and "lamp missing" in notes(home) and "already at the top" in said,
-          f"pipe, the menu: w writes and asks again, b at the top says so [rc {rc}, asked {asked} times]")
+          f"pipe, the menu: w writes and asks again, Esc at the top says so [rc {rc}, asked {asked} times]")
     check("game.uhs: Test Game" in notes(home), "the note says where it was written")
-    rc, said = use("1\n2\n1\nw hint wrong\n\n\nw solved\nb\nb\nq\n")
+    rc, said = use(f"1\n2\n1\nw hint wrong\n\n\nw solved\n{ESC}\n{ESC}\nq\n")
     check(rc == 0 and "hint wrong" in notes(home) and "solved" in notes(home),
           f"pipe, the hints and their end: w writes [rc {rc}]")
     check(said.count("reveal hint 1/2") == 2 and "second hint 12" in said, "pipe: 1 then 2 is chapter 12, its hints asked")
     check(re.search(r"end of hints.*Test Game › Chapter 12\n.*/ Chapter 1\n", said, re.DOTALL) is not None,
-          "pipe, the end of the hints: b goes back, and back again")
-    rc, said = use("1\nb\n2\n1\nb\n\x1b\nq\n")
+          "pipe, the end of the hints: Esc goes back, and back again")
+    rc, said = use(f"1\n{ESC}\n2\n1\n{ESC}\n{ESC}\nq\n")
     check(rc == 0 and "Test Game › Chapter 1\n" not in said and said.count("/ Chapter 1\n") == 2,
-          f"pipe: b takes back a first digit, leaves the hints, and Esc is b [rc {rc}]")
+          f"pipe: Esc cancels a first digit and leaves the hints and chapter [rc {rc}]")
     rc, said = use("3\n1\n\n")
     check(rc == 0 and "bye." in said and revealed(home) == 1,
           f"pipe: its end quits, the revealed hint kept [rc {rc}, {revealed(home)}]")

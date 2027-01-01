@@ -72,7 +72,7 @@ Every question shows its keys. At each one, `use`'s and `pull`'s alike:
 | Key | Effect |
 | --- | --- |
 | `w` | Write a note; it is kept in `notes/,notes-written-with-w.md` of the catalog with the time and where you were, and the question is asked again. |
-| `b` / Esc | Back: up one level, a first digit taken back, or `pull` left without downloading. |
+| `[⎋] back` | Esc goes up one level, cancels the first digit of a choice, or leaves `pull` without downloading. |
 | `1`-`9` | Open that line; past 9 lines a second digit is asked where one may follow (Return: none). |
 | Ctrl-C | Stop; `use` keeps your place. |
 
